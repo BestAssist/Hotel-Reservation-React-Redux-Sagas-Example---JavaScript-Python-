@@ -1,10 +1,8 @@
 from typing import Any, Dict, cast
 
-from api import DbSession
-from api.helpers import (
-    check_date_validity,
-)
 import api.utils as utils
+from api import DbSession
+from api.helpers import check_date_validity
 from api.resolvers.data import create_reservation, delete_reservation
 
 
@@ -26,6 +24,10 @@ async def create_reservation_resolver(obj, info, input: dict) -> Dict[str, Any]:
     except ValueError as error:
         utils.log_api_message(__name__, str(error))
         return {"success": False, "errors": [str(error)]}
+    except Exception as e:
+        error = f"Unexpected error: {str(e)}"
+        utils.log_api_message(__name__, f"Unexpected error: {error}")
+        return {"success": False, "errors": [error]}
     finally:
         await db.close()
 
@@ -38,5 +40,9 @@ async def delete_reservation_resolver(obj, info, reservationId: int) -> Dict[str
     except ValueError as error:
         utils.log_api_message(__name__, str(error))
         return {"success": False, "errors": [str(error)]}
+    except Exception as e:
+        error = f"Unexpected error: {str(e)}"
+        utils.log_api_message(__name__, f"Unexpected error: {error}")
+        return {"success": False, "errors": [error]}
     finally:
         await db.close()

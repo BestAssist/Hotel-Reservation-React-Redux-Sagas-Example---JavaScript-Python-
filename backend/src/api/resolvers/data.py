@@ -1,85 +1,49 @@
 from datetime import datetime
-from typing import Any, Dict, cast
+from typing import Any, Dict
 
-from tortoise.expressions import Q
-from tortoise.transactions import in_transaction
-
+import api.utils as utils
 from api.helpers import calculate_total_charge
 from api.models import Reservation, Room
 from api.resolvers.constants import INVALID_DATE_CHECK_IN, INVALID_DATE_OVERLAP
-import api.utils as utils
-
-
-async def fetch_available_rooms(db, checkin_date, checkout_date) -> Dict[str, Any]:
-    available_rooms = await Room.get_or_none(allow_smoking=True, using_db=db) or []
-
-    filtered_rooms = [
-        room
-        for room in available_rooms
-        if await is_room_available(db, cast(int, room.id), checkin_date, checkout_date)
-    ]
-
-    return {"success": True, "rooms": filtered_rooms}
 
 
 async def create_reservation(
-    db, room_id, checkin_date, checkout_date
+    db, room_id: str, checkin_date: datetime, checkout_date: datetime
 ) -> Dict[str, Any]:
-    room = await fetch_room(db, room_id)
-
     available = await is_room_available(
         db, room_id=room_id, checkin_date=checkin_date, checkout_date=checkout_date
     )
-
     if not available["success"]:
         for message in available["errors"]:
             utils.log_api_message(__name__, message)
         return {"success": False, "errors": available["errors"]}
 
-    daily_rate = cast(int, room.daily_rate)
+    room_result = await fetch_room(db, room_id)
+    room = room_result["room"][0]
+    daily_rate = room.daily_rate
     total_charge = calculate_total_charge(daily_rate, checkin_date, checkout_date)
 
-    async with in_transaction() as db:
-        reservation = await Reservation.create(
-            room_id=room_id,
-            checkin_date=checkin_date,
-            checkout_date=checkout_date,
-            total_charge=total_charge,
-        )
+    reservation_insert_query = """
+            INSERT INTO reservations
+                (room_id, checkin_date, checkout_date, total_charge)
+            VALUES ($1, $2, $3, $4)
+            RETURNING id
+        """
+    await db.fetchval(
+        reservation_insert_query, room_id, checkin_date, checkout_date, total_charge
+    )
+    reservations = await fetch_all_rows(db, Reservation)
+    return reservations
 
-    return {"success": True, "reservation": reservation}
 
-
-async def delete_reservation(db, id) -> Dict[str, Any]:
-    reservation = await Reservation.get_or_none(id=id, using_db=db)
+async def delete_reservation(db, reservation_id: str) -> Dict[str, Any]:
+    reservation = await fetch_reservation(db, reservation_id)
     if reservation:
-        async with in_transaction() as db:
-            await reservation.delete(using_db=db)
-
-        return {"success": True, "errors": [], "reservation": reservation}
+        await db.execute("DELETE FROM reservations WHERE id = $1", reservation_id)
+        return await fetch_all_rows(db, Reservation)
     else:
         errors = ["Reservation not found"]
-        return {"success": False, "errors": errors, "reservation": None}
-
-
-async def execute_db_statement(db, sql, args=None):
-    result = await db.execute_query(sql, args)
-    return {"success": True, "result": result}
-
-
-async def fetch_reservation(db, id: int):
-    reservation = await Reservation.get_or_none(id=id, using_db=db)
-    if reservation is not None:
-        return {
-            "success": True,
-            "reservation": reservation,
-        }
-    else:
-        message = f"Reservation with id of {id} not found"
-        return {
-            "success": False,
-            "errors": [message],
-        }
+        return {"success": False, "errors": errors, "reservations": None}
 
 
 async def is_room_available(
@@ -91,18 +55,19 @@ async def is_room_available(
             utils.log_api_message(__name__, message)
             return {"success": False, "errors": [message]}
 
-        conditions = Q(room_id=room_id) & (
-            (
-                Q(checkin_date__gte=checkin_date, checkin_date__lt=checkout_date)
-                | Q(checkout_date__gt=checkin_date, checkout_date__lte=checkout_date)
-                | Q(checkin_date__lte=checkin_date, checkout_date__gte=checkout_date)
+        query = """
+            SELECT COUNT(*) FROM reservations
+            WHERE room_id = $1
+            AND (
+                (checkin_date >= $2 AND checkin_date < $3)
+                OR (checkout_date > $2 AND checkout_date <= $3)
+                OR (checkin_date <= $2 AND checkout_date >= $3)
             )
-        )
-
-        count = await Reservation.filter(conditions).using_db(db).count()
+        """
+        count = await db.fetchval(query, room_id, checkin_date, checkout_date)
 
         if count == 0:
-            return {"success": True, "errors": []}
+            return {"success": True, "errors": None}
         else:
             return {"success": False, "errors": [INVALID_DATE_OVERLAP]}
 
@@ -111,22 +76,49 @@ async def is_room_available(
         return {"success": False, "errors": [str(error)]}
 
 
-async def fetch_entities(db, entity_type) -> Dict[str, Any]:
-    try:
-        entities = await entity_type.all(using_db=db).values()
-        payload = {
-            "success": True,
-            f"{entity_type._meta.db_table}": entities,
-        }
-    except Exception as error:
-        messages = str(error)
-        utils.log_api_message(__name__, messages)
-        payload = {"success": False, "errors": messages}
-    return payload
+async def fetch_all_rows(db, entity_type) -> Dict[str, Any]:
+    table_name = entity_type.__name__.lower() + "s"
+    query = f"SELECT * FROM {table_name}"
+    rows = await db.fetch(query)
+    if rows:
+        entities = [entity_type(**dict(row)) for row in rows]
+        return {"success": True, f"{table_name}": entities}
+    else:
+        raise ValueError("No reserved rooms found")
+
+
+async def fetch_by_id(db, entity_type, id) -> Dict[str, Any]:
+    table_name = entity_type.__name__.lower() + "s"
+    query = f"SELECT * FROM {table_name} WHERE id = $1"
+    rows = await db.fetch(query, id)
+    if rows:
+        entities = [entity_type(**dict(row)) for row in rows]
+        return {"success": True, f"{entity_type.__name__.lower()}": entities}
+    else:
+        return {"success": False, f"{entity_type.__name__.lower()}": None}
+
+
+async def fetch_available_rooms(db, checkin_date, checkout_date) -> Dict[str, Any]:
+    rooms = await fetch_all_rows(db, Room)
+    available_rooms = [
+        room
+        for room in rooms
+        if await is_room_available(db, room.id, checkin_date, checkout_date)
+    ]
+    return {"success": True, "rooms": available_rooms}
 
 
 async def fetch_room(db, room_id: str) -> Room:
-    room = await Room.get_or_none(id=room_id, using_db=db)
-    if room is None:
+    result = await fetch_by_id(db, Room, id=room_id)
+    if result["success"]:
+        return result
+    else:
         raise ValueError(f"Room with id {room_id} not found")
-    return room
+
+
+async def fetch_reservation(db, reservation_id: id):
+    result = await fetch_by_id(db, Reservation, id=reservation_id)
+    if result["success"]:
+        return result
+    else:
+        raise ValueError(f"Reservation with id of {reservation_id} not found")
