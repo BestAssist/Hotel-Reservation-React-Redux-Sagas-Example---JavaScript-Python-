@@ -1,27 +1,26 @@
 import json
 
-from fastapi import APIRouter, Request, Response
-
-from ariadne.asgi import GraphQL
 from ariadne import (
+    ObjectType,
     load_schema_from_path,
     make_executable_schema,
     snake_case_fallback_resolvers,
-    ObjectType,
 )
+from ariadne.asgi import GraphQL
+from fastapi import APIRouter, Request, Response
 
+import api.utils as utils
 from api.models import ApiData
 from api.resolvers.mutations import (
     create_reservation_resolver,
     delete_reservation_resolver,
 )
 from api.resolvers.queries import (
-    get_reservation_resolver,
     get_all_reservations_resolver,
     get_all_rooms_resolver,
     get_available_rooms_resolver,
+    get_reservation_resolver,
 )
-import api.utils as utils
 
 query = ObjectType("Query")
 query.set_field("getReservation", get_reservation_resolver)

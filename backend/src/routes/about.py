@@ -1,8 +1,7 @@
 from fastapi import APIRouter
 
-from api.models import ApiData
 import api.utils as utils
-
+from api.models import ApiData
 from settings import API_NAME
 
 

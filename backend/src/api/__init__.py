@@ -1,34 +1,30 @@
-from tortoise import Tortoise
-
-from settings import DB_URL
-from tortoise.backends.base.client import BaseDBAsyncClient
+import asyncpg
+from asyncpg.pool import Pool
 
 from api.utils import log_api_message
+from settings import DB_URL, ENV
 
 
-async def init():
+class DummyPool:
+    async def close(self):
+        pass
+
+    async def fetch(self, *args, **kwargs):
+        pass
+
+    async def fetchval(self, *args, **kwargs):
+        pass
+
+
+async def DbSession() -> Pool:
+    if ENV == "test":
+        # see the a mock pool implemented in specs/resolvers/__init__.py
+        return DummyPool()
+
     try:
-        await Tortoise.init(
-            db_url=DB_URL,
-            modules={"models": ["api.models"]},
-        )
-        await Tortoise.generate_schemas()
+        pool = await asyncpg.create_pool(DB_URL)
+        return pool
     except Exception as e:
-        message = f"Error initializing Tortoise: {e}"
-        log_api_message(__name__, message)
-
-
-async def DbSession() -> BaseDBAsyncClient:
-    await init()
-    try:
-        connection = Tortoise.get_connection("default")
-        log_api_message(__name__, "Database connection successful")
-        return connection
-    except Exception as e:
-        message = f"Error getting database connection: {e}"
+        message = f"Error initializing database connection: {e}"
         log_api_message(__name__, message)
         raise
-
-
-async def dbClose():
-    await Tortoise.close_connections()

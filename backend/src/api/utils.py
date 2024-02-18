@@ -1,10 +1,10 @@
-from fastapi import status
-
-from enum import Enum
-from datetime import datetime, timezone
 import inspect
 import logging
+from datetime import datetime, timezone
+from enum import Enum
 from typing import cast
+
+from fastapi import status
 
 from settings import API_NAME, API_PORT, DB_URL, ENV, IS_DEBUG
 
